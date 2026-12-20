@@ -7,11 +7,18 @@ on:
   pull_request:
     branches: [ main ]
   schedule:
-    - cron: "0 8 * * 1"
+    - cron: "0 0 * * 1"
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   Warp_Chrome:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.0.0
@@ -22,9 +29,48 @@ jobs:
         run: |
           python3 -m pip install requests
           python3 main.py
-      - name: upload
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: ${{ env.BUILD_NAME }}
-          path: build/release/*
-          retention-days: 90
+      - name: publish to Releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(echo "${BUILD_NAME}" | cut -d_ -f2)"
+          build_date="$(echo "${BUILD_NAME}" | cut -d_ -f3)"
+          build_time="$(echo "${BUILD_NAME}" | cut -d_ -f4)"
+          build_time="${build_time:0:2}:${build_time:2:2}:${build_time:4:2}"
+          asset="Win64_${version}_${build_date}.zip"
+          tag="${version}"
+          title="${version}"
+          notes="构建时间（北京时间）：${build_date} ${build_time}
+
+          解压后为 Chrome 文件夹，为 Chrome.exe 建立桌面快捷方式即可。更新时保留 Chrome 文件夹中的 Data 和 Cache，替换其他文件。"
+          (cd build/release && zip -r "../../${asset}" Chrome)
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            git tag -f "${tag}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${tag}" --force
+            gh release upload "${tag}" "${asset}" --clobber
+            old_assets="$(gh release view "${tag}" --json assets --jq '.assets[].name')"
+            for old_asset in ${old_assets}; do
+              if [ "${old_asset}" != "${asset}" ]; then
+                gh release delete-asset "${tag}" "${old_asset}" --yes
+              fi
+            done
+            gh release edit "${tag}" --title "${title}" --notes "${notes}" --latest
+          else
+            gh release create "${tag}" "${asset}" --target "${GITHUB_SHA}" --title "${title}" --notes "${notes}" --latest
+          fi
+          other_tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name')"
+          for other_tag in ${other_tags}; do
+            if [ "${other_tag}" != "${tag}" ]; then
+              gh release delete "${other_tag}" --yes --cleanup-tag
+            fi
+          done
+      - name: delete previous workflow runs
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/runs?per_page=100" --jq ".workflow_runs[] | select(.status == \"completed\" and .id != ${GITHUB_RUN_ID}) | .id")"
+          for run_id in ${ids}; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
+          done

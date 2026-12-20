@@ -2,6 +2,7 @@ import os
 import shutil
 import xml.dom.minidom
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -64,4 +65,4 @@ shutil.move(r'Chrome', 'build/release/Chrome')
 # 会自动封装为zip
 env = os.getenv('GITHUB_ENV')
 with open(env, 'a') as f:
-    f.write(f'BUILD_NAME=Win64_{version}_{datetime.now().strftime("%Y-%m-%d")}')
+    f.write(f'BUILD_NAME=Win64_{version}_{datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d_%H%M%S")}')
